@@ -324,9 +324,9 @@ class UnderlyingLogicSave(BaseModel):
 
 
 # =========================================================================
-# 状态审计日志（irs_um_state_log，append-only）
+# 逻辑状态演化记录（irs_um_logic_state，append-only）
 # =========================================================================
-class UnderlyingStateLogOut(BaseModel):
+class UnderlyingLogicStateOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int

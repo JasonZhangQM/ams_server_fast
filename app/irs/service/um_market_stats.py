@@ -1,13 +1,16 @@
 # -*- coding: utf-8 -*-
-"""标的监测抽屉「估值与走势」Tab 的聚合数据（2026-11-08）。
+"""标的监测抽屉「估值与走势」Tab 的聚合数据（2026-11-08；2026-11-30 增 K 线块）。
 
-纯读、无落库、无写按钮。四块数据一次返回，口径全在后端算，前端零计算：
+纯读、无落库、无写按钮。五块数据一次返回，口径全在后端算，前端零计算：
 
 1. 估值分位：`irs_um_percentile`（🔒 分位读取唯一入口，`um_percentile.read_row`）——
    不另写公式、不回落实时计算、不从 `bds_valuation_percentile` 历史表派生。
 2. 估值数据：按 `subject_type` 分别读 `bds_index_valuation` / `bds_daily_valuation`。
 3. 累计收益率：`bds_history_market.close`（个股后复权 / 指数不复权）。
 4. 回撤：与首页共用 `bds/services/market_data/cum_return.py`，不补实时价。
+5. K 线：同一条 OHLCV 序列（`bds_history_market`）+ 均线 MA5/10/20/60 +
+   MACD(12,26,9)，指标在含预热段的完整序列上算好再按区间切片——
+   均线/MACD 同样是后端口径，前端不自算（与累计收益率同一条收盘价）。
 
 数据缺失（实测 GC00Y / SPX 无估值与日频行情）⇒ `coverage=false` +
 主表行情字段降级展示。绝不猜价、不拿实时价凑数。
@@ -17,7 +20,7 @@
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Optional
 
 import pandas as pd
@@ -45,6 +48,14 @@ SOURCE_TABLES = {
     "index": ("bds_index_valuation", "index_code"),
     "stock": ("bds_daily_valuation", "symbol"),
 }
+# K 线指标预热窗：MA250（最长窗，2026-11-30 均线调参后）+ MACD(12,26,9) 需要历史数据，
+# 区间起点前再多取 400 个自然日（约 270 个交易日 > 250 交易日窗口），保证区间首日就有
+# 全部均线值。输出仍按请求区间切片，累计收益率/回撤不吃预热段（区间首日归一口径不变）。
+KLINE_WARMUP_DAYS = 400
+# K 线周期重采样规则（2026-11-30 增周期切换）：day 不重采样，其余按 to_period 分组。
+# 周锚定周五（A 股周一~周五交易，周末无数据，分组结果与任意周末锚等价）；
+# 月/年用自然月/自然年（to_period('M')/'Y' 默认即自然边界）。
+KLINE_PERIOD_RULES = {"week": "W-FRI", "month": "M", "year": "Y"}
 
 
 def _start_date(range_key: str, today: date) -> Optional[date]:
@@ -111,12 +122,16 @@ def _load_valuation(db: Session, symbol: str, subject_type: str,
 
 def _load_prices(db: Session, symbol: str,
                  start: Optional[date]) -> Optional[tuple[pd.DataFrame, Optional[str]]]:
-    """日频收盘价。按 (symbol, trade_date) 去重，同日优先保留带 sec_type 标签的正式行。
+    """日频 OHLCV（2026-11-30 由只取 close 扩展为全列，供 K 线块）。
 
+    按 (symbol, trade_date) 去重，同日优先保留带 sec_type 标签的正式行。
     实测 `bds_history_market` 有 `sec_type/adjust` 为 NULL 的残留行（4 个指数各 1 行），
     不去重会让同一天出现两个点、回撤序列错位。
+    `start` 是取数起点（调用方传预热起点）；open/high/low/volume 允许 NULL，
+    行有效性仍以 close 是否有值为准（与扩展前一致）。
     """
-    sql = ("SELECT trade_date, close, sec_type, adjust FROM bds_history_market "
+    sql = ("SELECT trade_date, open, high, low, close, volume, sec_type, adjust "
+           "FROM bds_history_market "
            "WHERE symbol = :s AND trade_date <= CURDATE() ")
     params: dict = {"s": symbol}
     if start:
@@ -124,19 +139,32 @@ def _load_prices(db: Session, symbol: str,
         params["d0"] = start
     sql += "ORDER BY trade_date ASC"
     rows = db.execute(text(sql), params).all()
+
+    def _f(v) -> Optional[float]:
+        """Numeric → float（DB 直出的 Decimal 不能进 pandas 运算，close 原实现就转过）。"""
+        return None if v is None else float(v)
+
     by_date: dict = {}
-    for d, close, sec_type, _adjust in rows:
-        if close is None:
+    for d, o, h, l, c, v, sec_type, _adjust in rows:
+        if c is None:
             continue
         if d in by_date and sec_type is None:
             continue
-        by_date[d] = float(close)
+        by_date[d] = (_f(o), _f(h), _f(l), float(c), _f(v))
     if not by_date:
         return None
     keys = sorted(by_date)
-    df = pd.DataFrame({"close": [by_date[k] for k in keys]},
-                      index=pd.to_datetime(keys))
-    adjust = next((r[3] for r in rows if r[3]), None)
+    df = pd.DataFrame(
+        {
+            "open": [by_date[k][0] for k in keys],
+            "high": [by_date[k][1] for k in keys],
+            "low": [by_date[k][2] for k in keys],
+            "close": [by_date[k][3] for k in keys],
+            "volume": [by_date[k][4] for k in keys],
+        },
+        index=pd.to_datetime(keys),
+    )
+    adjust = next((r[7] for r in rows if r[7]), None)
     return df, adjust
 
 
@@ -169,12 +197,68 @@ def _arr(series: pd.Series) -> list:
     return [None if pd.isna(v) else float(v) for v in series]
 
 
-def build(symbol: str, range_key: str = "10y", metric: str = "pe_ttm",
-          db: Optional[Session] = None) -> dict:
-    """一次返回四块数据。`symbol` 是业务主键（id 会漂移，禁用 id 关联）。
+def _resample_kline(df: pd.DataFrame, period: str) -> pd.DataFrame:
+    """日频 OHLCV 重采样为 周/月/年 K 线（2026-11-30 增周期切换）。
 
-    默认区间近 10 年（2026-11-09 改，原 5 年）、默认指标 PE(TTM)；
-    与路由 `Query("10y")`、前端 `range` 初值三处必须同步。
+    - open=组首、high=组内最大、low=组内最小、close=组末、volume=组内求和
+      （上游 volume 允许 NULL，用 min_count=1 保证全 NULL 组输出 NULL 而不是 0）；
+    - 日期标签取组内**最后一个实际交易日**——周期自然末日可能是周末/停市日，
+      直接用自然边界会让最后一根 K 线日期跑到数据末日之后；
+    - `day` / 未知值 / 空表原样返回。
+    """
+    rule = KLINE_PERIOD_RULES.get(period)
+    if not rule or df.empty:
+        return df
+    keys = df.index.to_period(rule)
+    out = df.groupby(keys).agg(
+        open=("open", "first"),
+        high=("high", "max"),
+        low=("low", "min"),
+        close=("close", "last"),
+        volume=("volume", lambda s: s.sum(min_count=1)),
+    )
+    out.index = pd.DatetimeIndex(df.index.to_series().groupby(keys).last().values)
+    return out
+
+
+def _build_kline(df_full: pd.DataFrame, df: pd.DataFrame) -> dict:
+    """K 线块（2026-11-30）：OHLCV 原值 + 均线/MACD，在含预热段的完整序列上算好再切片。
+
+    - MA5/20/60/90/120/250（2026-11-30 用户调参）：close 简单滑动平均；
+    - MACD：A 股标准参数 (12,26,9)，DIF=EMA12−EMA26、DEA=EMA9(DIF)、BAR=2×(DIF−DEA)；
+    - 输出只含请求区间（`df`），与 performance.dates 同一条去重后的价格序列对齐；
+    - 预热不足 / 上游缺列的头部或单点回填 null，前端断线 / 跳过该蜡烛展示。
+    """
+    close = df_full["close"]
+    ma = {f"ma{n}": close.rolling(n).mean() for n in (5, 20, 60, 90, 120, 250)}
+    dif = close.ewm(span=12, adjust=False).mean() - close.ewm(span=26, adjust=False).mean()
+    dea = dif.ewm(span=9, adjust=False).mean()
+    bar = 2 * (dif - dea)
+    idx = df.index
+
+    def col(s: pd.Series) -> list:
+        return [None if pd.isna(v) else round(float(v), 4) for v in s.loc[idx]]
+
+    return {
+        "dates": [iso_date(d) for d in idx],
+        "open": col(df["open"]),
+        "high": col(df["high"]),
+        "low": col(df["low"]),
+        "close": col(df["close"]),
+        # 上游原始单位（个股=股），前端只做万/亿缩写展示，不换算手数
+        "volume": [None if pd.isna(v) else round(float(v), 2) for v in df["volume"]],
+        "ma": {k: col(v) for k, v in ma.items()},
+        "macd": {"dif": col(dif), "dea": col(dea), "bar": col(bar)},
+    }
+
+
+def build(symbol: str, range_key: str = "10y", metric: str = "pe_ttm",
+          db: Optional[Session] = None, period: str = "day") -> dict:
+    """一次返回五块数据（2026-11-30 增 K 线块）。`symbol` 是业务主键（id 会漂移，禁用 id 关联）。
+
+    默认区间近 10 年（2026-11-09 改，原 5 年）、默认指标 PE(TTM)、默认 K 线周期日（2026-11-30）；
+    与路由 `Query("10y")`、前端 `range` 初值三处必须同步（period 同理）。
+    `period` 只作用于 kline 块：performance/估值仍是日频口径，不随周期变。
     """
     own = db is None
     session = SessionLocal() if own else db
@@ -192,11 +276,22 @@ def build(symbol: str, range_key: str = "10y", metric: str = "pe_ttm",
         # ② 估值原始值序列
         val = _load_valuation(session, symbol, subject_type, metric, start) if subject_type else None
 
-        # ③④ 累计收益率 + 回撤（同一条价格序列，同一套口径）
-        prices = _load_prices(session, symbol, start)
+        # ③④⑤ 累计收益率 + 回撤 + K 线（同一条去重后的价格序列，同一套复权口径）。
+        # 取数用预热起点，指标在完整序列上算好再切片；累计收益率/回撤只在
+        # 请求区间切片上归一（区间首日口径不变），绝不吃预热段。
+        # 周/月/年 K 线的 MA250 是 250 根**周期线**（周≈5 年、月≈21 年、年≈250 年），
+        # 400 自然日预热窗远远不够 ⇒ 非日周期直接全量取数做指标底座（单标的几千行，可忽略）；
+        # 输出仍按请求区间切片，performance 的日频切片口径不变。
+        warmup_start = (
+            (start - timedelta(days=KLINE_WARMUP_DAYS)) if start else None
+        ) if period == "day" else None
+        prices = _load_prices(session, symbol, warmup_start)
         perf = None
+        kline = None
         if prices is not None and not prices[0].empty:
-            df, adjust = prices
+            df_full, adjust = prices
+            df = (df_full[df_full.index >= pd.Timestamp(start)]
+                  if start is not None else df_full)
             cum, cum_ret, dd = cum_return_drawdown(df)
             perf = {
                 "dates": [iso_date(d) for d in df.index],
@@ -208,6 +303,15 @@ def build(symbol: str, range_key: str = "10y", metric: str = "pe_ttm",
                 "first_close": round(float(df["close"].iloc[0]), 4),
                 "last_close": round(float(df["close"].iloc[-1]), 4),
             }
+            # K 线底座：非日周期先重采样再切片（周期首根可能含区间起点前的日，
+            # 与日频「首日即区间起点」的边缘差异，属周期聚合的自然语义）
+            if period != "day":
+                df_full_k = _resample_kline(df_full, period)
+                df_k = (df_full_k[df_full_k.index >= pd.Timestamp(start)]
+                        if start is not None else df_full_k)
+            else:
+                df_full_k, df_k = df_full, df
+            kline = _build_kline(df_full_k, df_k)
 
         coverage = {
             "percentile": pct is not None,
@@ -241,12 +345,14 @@ def build(symbol: str, range_key: str = "10y", metric: str = "pe_ttm",
             "symbol": symbol,
             "subject_type": subject_type,
             "range": range_key,
+            "period": period,
             "metric": metric,
             "metric_label": METRIC_LABELS[metric],
             "coverage": coverage,
             "percentile": pct,
             "valuation": val,
             "performance": perf,
+            "kline": kline,
             "fallback": _fallback(session, symbol),
             "freshness": {
                 "latest_trade_date": iso_date(latest_td),

@@ -35,7 +35,7 @@ from server_fast.app.irs.models import (
     UnderlyingPlan,
     UnderlyingResearch,
     UnderlyingReview,
-    UnderlyingStateLog,
+    UnderlyingLogicState,
     UnderlyingTarget,
     UnderlyingVersion,
 )
@@ -54,7 +54,7 @@ from server_fast.app.irs.schemas import (
     UnderlyingReviewSave,
     UnderlyingVersionOut,
     UnderlyingVersionSave,
-    UnderlyingStateLogOut,
+    UnderlyingLogicStateOut,
     UnderlyingTargetOut,
     UnderlyingTargetSave,
     RiskBoardOut,
@@ -270,17 +270,20 @@ def get_um_market_stats(
                         description="区间：默认 10 年；ytd=年初至今，all=全史"),
     metric: str = Query("pe_ttm", pattern="^(pe_ttm|pb_mrq|ps_ttm|dy_ttm)$",
                         description="估值指标，默认 PE(TTM)"),
+    period: str = Query("day", pattern="^(day|week|month|year)$",
+                        description="K 线周期：day=日 / week=周 / month=月 / year=年，只作用于 kline 块"),
     db: Session = Depends(get_db),
 ):
-    """标的档案抽屉「估值与走势」Tab（2026-11-08）。
+    """标的档案抽屉「估值与走势」Tab（2026-11-08；2026-11-30 增 K 线块）。
 
-    一次返回四块：最新估值分位（`irs_um_percentile` 唯一入口）、估值原始序列、
-    累计收益率、回撤。口径全在后端算，前端零计算、不补实时价。
+    一次返回五块：最新估值分位（`irs_um_percentile` 唯一入口）、估值原始序列、
+    累计收益率、回撤、K 线（OHLCV + 均线 MA5/10/20/60 + MACD，后端算好再切片）。
+    口径全在后端算，前端零计算、不补实时价。
     无估值/行情的标的（GC00Y / SPX）返回 coverage=false + 主表字段降级，不猜价。
 
     ⚠️ 关联键一律用 symbol：主表 id 会漂移。
     """
-    return service.um_market_stats.build(symbol, range_, metric, db)
+    return service.um_market_stats.build(symbol, range_, metric, db, period=period)
 
 
 @router.get("/um-finance-stats")
@@ -753,16 +756,16 @@ def list_underlying_monitor_unplanned(id_: int, db: Session = Depends(get_db)):
 
 
 # ---------------------------------------------------------------- 逻辑（证伪端点已于 2026-11-27 下线）
-def _append_state_log(db: Session, subject_type: str, subject_id: int, symbol: str,
-                      from_state: Optional[str], to_state: str,
-                      note: Optional[str] = None) -> None:
-    """追加一条状态变更审计日志（append-only，复盘用）。
+def _append_logic_state(db: Session, subject_type: str, subject_id: int, symbol: str,
+                        from_state: Optional[str], to_state: str,
+                        note: Optional[str] = None) -> None:
+    """追加一条逻辑状态/定价演化记录（append-only，复盘用）。
 
-    仅在主表 state/status **真正变化**时调用（值变了才写，保存同值不写）。
+    仅在主表 state/pricing **真正变化**时调用（值变了才写，保存同值不写）。
     首次登记（新建）时 from_state=None，表示「历史从今天起完整」。
     变更时间用 create_time（append-only 行创建即变更），不单设 changed_at。
     """
-    db.add(UnderlyingStateLog(
+    db.add(UnderlyingLogicState(
         subject_type=subject_type,
         subject_id=subject_id,
         symbol=symbol,
@@ -813,14 +816,14 @@ def save_underlying_monitor_logic(id_: int, payload: UnderlyingLogicSave, db: Se
         db.flush()  # 拿 row.id，供状态日志使用
         # 状态历史化：仅 state 真变时追加（新建首次登记 from_state=NULL）
         if from_state != payload.state:
-            _append_state_log(db, UnderlyingStateLog.LOGIC, row.id, um.symbol,
-                              from_state, payload.state)
+            _append_logic_state(db, UnderlyingLogicState.LOGIC, row.id, um.symbol,
+                                from_state, payload.state)
         # 定价情况历史化：同一张 append-only 表，subject_type=logic_pricing
         # （未定价→部分定价→充分定价 与 完好→减弱→破坏 同构；「充分定价」翻转日是止盈信号时点）。
         # 只记「填了档位」的变更；清空（None）不落链，主表置空即可
         if payload.pricing is not None and from_pricing != payload.pricing:
-            _append_state_log(db, UnderlyingStateLog.LOGIC_PRICING, row.id, um.symbol,
-                              from_pricing, payload.pricing)
+            _append_logic_state(db, UnderlyingLogicState.LOGIC_PRICING, row.id, um.symbol,
+                                from_pricing, payload.pricing)
         db.commit()
     except Exception as e:
         db.rollback()
@@ -855,20 +858,21 @@ def delete_underlying_monitor_logic(id_: int, seq: int, db: Session = Depends(ge
     return {"status": "success", "message": "已删除"}
 
 
-@router.get("/underlying-monitors/{id_}/state-log", response_model=List[UnderlyingStateLogOut])
-def list_underlying_monitor_state_log(id_: int, db: Session = Depends(get_db)):
-    """某标的状态演化时间轴（逻辑 state 的 append-only 日志）。
+@router.get("/underlying-monitors/{id_}/logic-states", response_model=List[UnderlyingLogicStateOut])
+def list_underlying_monitor_logic_states(id_: int, db: Session = Depends(get_db)):
+    """某标的逻辑状态/定价演化记录（append-only）。
 
-    按 create_time 正序回放「完好 → 减弱 → 破坏」的完整路径。
+    按 create_time 正序回放「完好 → 减弱 → 破坏」与「未定价 → 充分定价」的完整路径。
     只读消费，供复盘视图（研究 Tab）使用；主表仍只存当前态，历史靠本表回放。
+    2026-11-27 端点由 /state-log 改名 /logic-states（表同步改名 irs_um_logic_state）。
     历史行中可能仍残留 subject_type='invalidate' 的记录（证伪已删除），由前端过滤。
     """
     um = db.get(UnderlyingMonitor, id_)
     if um is None:
         raise HTTPException(status_code=404, detail=f"记录不存在：{id_}")
-    return (db.query(UnderlyingStateLog)
-            .filter(UnderlyingStateLog.symbol == um.symbol)
-            .order_by(UnderlyingStateLog.create_time.asc(), UnderlyingStateLog.id.asc())
+    return (db.query(UnderlyingLogicState)
+            .filter(UnderlyingLogicState.symbol == um.symbol)
+            .order_by(UnderlyingLogicState.create_time.asc(), UnderlyingLogicState.id.asc())
             .all())
 
 

@@ -398,33 +398,29 @@ class UnderlyingReview(Base, BaseModel):
         {"comment": "标的复盘（锚定研究版本）"},
     )
 
-    symbol: Mapped[str] = mapped_column(
-        String(32), ForeignKey("irs_underlying_monitor.symbol", ondelete="CASCADE"),
-        nullable=False, comment="标的代码")
-    research_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("irs_um_research.id", ondelete="CASCADE"),
-        nullable=False, comment="被复盘的研究版本 irs_um_research.id")
+    symbol: Mapped[str] = mapped_column(String(32), ForeignKey("irs_underlying_monitor.symbol", ondelete="CASCADE"), nullable=False, comment="标的代码")
+    research_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("irs_um_research.id", ondelete="CASCADE"), nullable=False, comment="被复盘的研究版本 irs_um_research.id")
     content: Mapped[str] = mapped_column(Text, nullable=False, comment="复盘正文")
-    review_date: Mapped[date] = mapped_column(
-        Date, nullable=False, comment="落笔日期（后端填，前端不可传）")
+    review_date: Mapped[date] = mapped_column(Date, nullable=False, comment="落笔日期（后端填，前端不可传）")
 
     def __str__(self):
         return f"{self.symbol}复盘(research={self.research_id})"
 
 
-class UnderlyingStateLog(Base, BaseModel):
+class UnderlyingLogicState(Base, BaseModel):
     """逻辑状态变更审计日志（append-only，复盘用）。
 
-    主表（UnderlyingLogic.state）仍只存当前态，本表只增不改：
-    每一次 state **真正变化**时追加一行，旧值不覆盖，「三个月前判过什么」可回放。
+    主表（UnderlyingLogic.state / pricing）仍只存当前态，本表只增不改：
+    每一次 state / pricing **真正变化**时追加一行，旧值不覆盖，「三个月前判过什么」可回放。
     变更时间直接用 BaseModel.create_time（append-only 行创建即变更，2026-11-27 起
     不再单设 changed_at）；一个逻辑一天多次变更的场景不存在。
+    表名 2026-11-27 由 irs_um_state_log 改为 irs_um_logic_state。
     证伪表已删除（2026-11-27），历史行中可能仍残留 subject_type='invalidate' 的记录。
     """
 
-    __tablename__ = "irs_um_state_log"
+    __tablename__ = "irs_um_logic_state"
     __table_args__ = (
-        Index("idx_subject", "subject_type", "subject_id", "create_time"),
+        Index("idx_logic", "subject_type", "subject_id", "create_time"),
     )
 
     LOGIC = "logic"
@@ -449,12 +445,9 @@ class UnderlyingTarget(Base, BaseModel):
         UniqueConstraint("symbol", name="uk_target_symbol"),
     )
 
-    symbol: Mapped[str] = mapped_column(
-        String(32), nullable=False, comment="标的（underlying_symbol）")
-    target_pct: Mapped[Optional[Decimal]] = mapped_column(
-        Numeric(10, 4), nullable=True, comment="目标仓位占总资产比例（%）")
-    note: Mapped[Optional[str]] = mapped_column(
-        String(200), nullable=True, comment="目标仓位说明")
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False, comment="标的（underlying_symbol）")
+    target_pct: Mapped[Optional[Decimal]] = mapped_column(Numeric(10, 4), nullable=True, comment="目标仓位占总资产比例（%）")
+    note: Mapped[Optional[str]] = mapped_column(String(200), nullable=True, comment="目标仓位说明")
 
     unique_keys = ["symbol"]
 
@@ -491,20 +484,14 @@ class UmPercentile(Base, BaseModel):
 
     subject_type: Mapped[str] = mapped_column(String(8), nullable=False, comment="index / stock")
     symbol: Mapped[str] = mapped_column(String(32), nullable=False, comment="gm 格式代码")
-    as_of: Mapped[date] = mapped_column(
-        Date, nullable=False, comment="锚点：该标的上游估值序列最后一个交易日")
-    source_as_of: Mapped[Optional[date]] = mapped_column(
-        Date, nullable=True, comment="该标的所属上游估值表末日，指数/个股各自")
+    as_of: Mapped[date] = mapped_column(Date, nullable=False, comment="锚点：该标的上游估值序列最后一个交易日")
+    source_as_of: Mapped[Optional[date]] = mapped_column(Date, nullable=True, comment="该标的所属上游估值表末日，指数/个股各自")
 
     # 锚点当日原始值（个股未清洗，可为负 / NULL）——抽屉「估值与走势」Tab 消费，保留
-    current_pe: Mapped[Optional[Decimal]] = mapped_column(
-        Numeric(20, 4), nullable=True, comment="PE(TTM)")
-    current_pb: Mapped[Optional[Decimal]] = mapped_column(
-        Numeric(20, 4), nullable=True, comment="PB(MRQ)")
-    current_ps: Mapped[Optional[Decimal]] = mapped_column(
-        Numeric(20, 4), nullable=True, comment="PS(TTM)")
-    current_dy: Mapped[Optional[Decimal]] = mapped_column(
-        Numeric(20, 4), nullable=True, comment="股息率(%)，百分数（4.7224=4.72%），非小数")
+    current_pe: Mapped[Optional[Decimal]] = mapped_column(Numeric(20, 4), nullable=True, comment="PE(TTM)")
+    current_pb: Mapped[Optional[Decimal]] = mapped_column(Numeric(20, 4), nullable=True, comment="PB(MRQ)")
+    current_ps: Mapped[Optional[Decimal]] = mapped_column(Numeric(20, 4), nullable=True, comment="PS(TTM)")
+    current_dy: Mapped[Optional[Decimal]] = mapped_column(Numeric(20, 4), nullable=True, comment="股息率(%)，百分数（4.7224=4.72%），非小数")
 
     # 12 个分位列：4 指标 × 3 窗口（不落 pct_all）
     pe_pct_3y: Mapped[Optional[Decimal]] = mapped_column(Numeric(5, 2), nullable=True)
@@ -521,20 +508,15 @@ class UmPercentile(Base, BaseModel):
     dy_pct_10y: Mapped[Optional[Decimal]] = mapped_column(Numeric(5, 2), nullable=True)
 
     # 每指标独立状态：个股可能仅 dy 无有效值，其余三个照常出分位
-    status_pe: Mapped[str] = mapped_column(
-        String(16), nullable=False, server_default="ok", comment="ok/loss/no_data")
+    status_pe: Mapped[str] = mapped_column(String(16), nullable=False, server_default="ok", comment="ok/loss/no_data")
     status_pb: Mapped[str] = mapped_column(String(16), nullable=False, server_default="ok")
     status_ps: Mapped[str] = mapped_column(String(16), nullable=False, server_default="ok")
     status_dy: Mapped[str] = mapped_column(String(16), nullable=False, server_default="ok")
-    window_cut: Mapped[Optional[dict]] = mapped_column(
-        JSON, nullable=True, comment="锚点日的 3/5/10y 实际左界，口径审计用")
+    window_cut: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True, comment="锚点日的 3/5/10y 实际左界，口径审计用")
 
-    input_fp: Mapped[Optional[str]] = mapped_column(
-        String(64), nullable=True, comment="4 指标源序列指纹（Python 侧 sha256）")
-    calc_at: Mapped[datetime] = mapped_column(
-        DateTime, nullable=False, comment="本次计算时刻（派生表必带）")
-    note: Mapped[Optional[str]] = mapped_column(
-        String(64), nullable=True, comment="人工标注（哨兵列，重算不覆盖）")
+    input_fp: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, comment="4 指标源序列指纹（Python 侧 sha256）")
+    calc_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, comment="本次计算时刻（派生表必带）")
+    note: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, comment="人工标注（哨兵列，重算不覆盖）")
 
     unique_keys = ["subject_type", "symbol"]
 
