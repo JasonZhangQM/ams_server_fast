@@ -120,6 +120,41 @@ def _load_valuation(db: Session, symbol: str, subject_type: str,
     }
 
 
+def _load_pct_hist(db: Session, symbol: str, subject_type: Optional[str],
+                   metric: str, start: Optional[date]) -> Optional[dict]:
+    """估值分位**历史**序列（2026-12-01 增，对照图叠加线）。
+
+    读按日落盘表 `bds_valuation_percentile`（一标的一观察日），取 **10 年窗口**列——
+    与分位卡片的主读数（`{pre}_pct_10y`）同口径同源：日历对日窗口 +
+    「窗口样本 n<250 / 窗口日历覆盖不足」双闸落 NULL。表只覆盖监测标的且由
+    分位同步任务驱动刷新，可能滞后上游：缺行 / NULL 前端断线显示，
+    这里不补算、不回落实时公式（🔒 分位口径零漂移，读取不另写公式）。
+    """
+    if metric not in METRIC_LABELS or subject_type not in ("index", "stock"):
+        return None
+    # 函数内导入：避开 service 包初始化顺序（同 um_percentile 其他调用点）
+    from server_fast.app.irs.service.um_percentile import PCT_PREFIX
+
+    pre = PCT_PREFIX[metric]
+    col = f"{pre}_pct_10y"
+    sql = (f"SELECT as_of, {col} FROM bds_valuation_percentile "
+           f"WHERE subject_type = :t AND symbol = :s AND as_of <= CURDATE() "
+           f"AND status_{pre} = 'ok' ")
+    params: dict = {"t": subject_type, "s": symbol}
+    if start:
+        sql += "AND as_of >= :d0 "
+        params["d0"] = start
+    sql += "ORDER BY as_of ASC"
+    rows = db.execute(text(sql), params).all()
+    if not rows:
+        return None
+    return {
+        "window": "10y",
+        "dates": [iso_date(r[0]) for r in rows],
+        "values": [None if r[1] is None else round(float(r[1]), 2) for r in rows],
+    }
+
+
 def _load_prices(db: Session, symbol: str,
                  start: Optional[date]) -> Optional[tuple[pd.DataFrame, Optional[str]]]:
     """日频 OHLCV（2026-11-30 由只取 close 扩展为全列，供 K 线块）。
@@ -276,6 +311,9 @@ def build(symbol: str, range_key: str = "10y", metric: str = "pe_ttm",
         # ② 估值原始值序列
         val = _load_valuation(session, symbol, subject_type, metric, start) if subject_type else None
 
+        # ②b 估值分位历史序列（对照图叠加线，2026-12-01；无按日历史行的标的返回 None）
+        pct_hist = _load_pct_hist(session, symbol, subject_type, metric, start) if subject_type else None
+
         # ③④⑤ 累计收益率 + 回撤 + K 线（同一条去重后的价格序列，同一套复权口径）。
         # 取数用预热起点，指标在完整序列上算好再切片；累计收益率/回撤只在
         # 请求区间切片上归一（区间首日口径不变），绝不吃预热段。
@@ -351,6 +389,7 @@ def build(symbol: str, range_key: str = "10y", metric: str = "pe_ttm",
             "coverage": coverage,
             "percentile": pct,
             "valuation": val,
+            "pct_hist": pct_hist,
             "performance": perf,
             "kline": kline,
             "fallback": _fallback(session, symbol),
