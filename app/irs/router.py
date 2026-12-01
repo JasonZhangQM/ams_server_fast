@@ -293,6 +293,9 @@ def get_um_finance_stats(
     freq: str = Query(
         "annual", pattern="^(annual|latest)$",
         description="口径：annual=近N年年报 / latest=近10年标准报告期（含单季差分）"),
+    exclude_fin: bool = Query(
+        False, description="剔除金融股口径（agg_scope='exfin'，仅指数标的有第二套聚合行；"
+        "个股标的忽略该参数）"),
     db: Session = Depends(get_db),
 ):
     """标的档案抽屉「财务分析」Tab（2026-11-17，方案 v8）。
@@ -301,10 +304,12 @@ def get_um_finance_stats(
     算好：annual=近 N 年年报；latest=近 10 年标准报告期，含单季差分与单季同比）、
     最新报告期快照卡（含 TTM 差分）。个股与指数统一 symbol 查询零分流；
     外盘标的 empty=true HTTP 200，不猜数。前端零计算。
+    2026-12-01 增 exclude_fin：指数财务聚合的剔除金融股口径（agg_scope 维度，
+    未来可扩展按行业/主题组合）。
 
     ⚠️ 关联键一律用 symbol：主表 id 会漂移。
     """
-    return service.um_finance_stats.build(symbol, years, freq, db)
+    return service.um_finance_stats.build(symbol, years, freq, exclude_fin, db)
 
 
 @router.post("/um-finance-sync")

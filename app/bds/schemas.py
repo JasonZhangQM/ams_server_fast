@@ -105,6 +105,7 @@ class FundBalanceOut(BaseModel):
     rpt_type: Optional[int] = Field(default=None, description="报表类型")
     data_type: Optional[int] = Field(default=None, description="数据类型")
     sec_type: str = Field(description="主体类型：stock=个股，index=指数成分股聚合")
+    agg_scope: str = Field(description="汇总口径：all=全部成分；exfin=剔除金融；预留行业/主题组合扩展")
     snap_cons_cnt: Optional[int] = Field(default=None, description="快照成分股数量：聚合本行所用的时点成分快照的成分股总数（仅指数行填写）")
     agg_cons_cnt: Optional[int] = Field(default=None, description="聚合成分股数量：本行实际参与汇总的成分股数量（仅指数行填写）")
     # ---- 资产类字段 ----
@@ -150,6 +151,7 @@ class FundIncomeOut(BaseModel):
     rpt_type: Optional[int] = Field(default=None, description="报表类型")
     data_type: Optional[int] = Field(default=None, description="数据类型")
     sec_type: str = Field(description="主体类型：stock=个股，index=指数成分股聚合")
+    agg_scope: str = Field(description="汇总口径：all=全部成分；exfin=剔除金融；预留行业/主题组合扩展")
     snap_cons_cnt: Optional[int] = Field(default=None, description="快照成分股数量：聚合本行所用的时点成分快照的成分股总数（仅指数行填写）")
     agg_cons_cnt: Optional[int] = Field(default=None, description="聚合成分股数量：本行实际参与汇总的成分股数量（仅指数行填写）")
     # ---- 收入类字段 ----
@@ -198,6 +200,7 @@ class FundCashflowOut(BaseModel):
     rpt_type: Optional[int] = Field(default=None, description="报表类型")
     data_type: Optional[int] = Field(default=None, description="数据类型")
     sec_type: str = Field(description="主体类型：stock=个股，index=指数成分股聚合")
+    agg_scope: str = Field(description="汇总口径：all=全部成分；exfin=剔除金融；预留行业/主题组合扩展")
     snap_cons_cnt: Optional[int] = Field(default=None, description="快照成分股数量：聚合本行所用的时点成分快照的成分股总数（仅指数行填写）")
     agg_cons_cnt: Optional[int] = Field(default=None, description="聚合成分股数量：本行实际参与汇总的成分股数量（仅指数行填写）")
     # ---- 经营活动现金流 ----
@@ -244,6 +247,7 @@ class FinanceDerivOut(BaseModel):
     rpt_type: Optional[int] = Field(default=None, description="报表类型")
     data_type: Optional[int] = Field(default=None, description="数据类型")
     sec_type: str = Field(description="主体类型：stock=个股，index=指数")
+    agg_scope: str = Field(description="汇总口径：all=全部成分；exfin=剔除金融；预留行业/主题组合扩展")
     # ---- 收益率字段 ----
     roe: Optional[Decimal] = Field(default=None, description="净资产收益率ROE(摊薄)")
     roe_weight: Optional[Decimal] = Field(default=None, description="净资产收益率ROE(加权)")

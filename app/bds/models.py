@@ -388,6 +388,9 @@ class FundBalance(Base, BaseModel):
     symbol: Mapped[str] = mapped_column(String(32), nullable=False, comment="股票代码")
     pub_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True, comment="发布日期")
     rpt_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True, comment="报告日期")
+    agg_scope: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="all", server_default="all",
+        comment="汇总口径：all=全部成分；exfin=剔除金融；预留行业/主题组合扩展")
     rpt_type: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, comment="报表类型")
     data_type: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, comment="数据类型")
     sec_type: Mapped[str] = mapped_column(
@@ -431,13 +434,13 @@ class FundBalance(Base, BaseModel):
     #   隐含主键 ⇒ 物理序即 (rpt_date, pub_date, id)，配合「先取 id 再回表」可全程走索引，避免 34 万行 filesort
     # k_*_type_rpt：rpt_type 等值筛选 + 同序排序
     __table_args__ = (
-        UniqueConstraint("symbol", "rpt_date", name="uk_bds_fund_balance"),
+        UniqueConstraint("symbol", "agg_scope", "rpt_date", name="uk_bds_fund_balance"),
         Index("k_bds_fund_balance_rpt", "rpt_date", "pub_date"),
         Index("k_bds_fund_balance_type_rpt", "rpt_type", "rpt_date", "pub_date"),
     )
 
     # 供 upsert 使用的唯一键
-    unique_keys = ["symbol", "rpt_date"]
+    unique_keys = ["symbol", "agg_scope", "rpt_date"]
 
     def __str__(self) -> str:
         return f"{self.symbol}-{self.rpt_date}"
@@ -452,6 +455,9 @@ class FundIncome(Base, BaseModel):
     symbol: Mapped[str] = mapped_column(String(32), nullable=False, comment="股票代码")
     pub_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True, comment="发布日期")
     rpt_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True, comment="报告日期")
+    agg_scope: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="all", server_default="all",
+        comment="汇总口径：all=全部成分；exfin=剔除金融；预留行业/主题组合扩展")
     rpt_type: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, comment="报表类型")
     data_type: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, comment="数据类型")
     sec_type: Mapped[str] = mapped_column(
@@ -493,13 +499,13 @@ class FundIncome(Base, BaseModel):
 
     # 联合唯一约束 + 列表页排序索引（同 FundBalance）
     __table_args__ = (
-        UniqueConstraint("symbol", "rpt_date", name="uk_bds_fund_income"),
+        UniqueConstraint("symbol", "agg_scope", "rpt_date", name="uk_bds_fund_income"),
         Index("k_bds_fund_income_rpt", "rpt_date", "pub_date"),
         Index("k_bds_fund_income_type_rpt", "rpt_type", "rpt_date", "pub_date"),
     )
 
     # 供 upsert 使用的唯一键
-    unique_keys = ["symbol", "rpt_date"]
+    unique_keys = ["symbol", "agg_scope", "rpt_date"]
 
     def __str__(self) -> str:
         return f"{self.symbol}-{self.rpt_date}"
@@ -514,6 +520,9 @@ class FundCashflow(Base, BaseModel):
     symbol: Mapped[str] = mapped_column(String(32), nullable=False, comment="股票代码")
     pub_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True, comment="发布日期")
     rpt_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True, comment="报告日期")
+    agg_scope: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="all", server_default="all",
+        comment="汇总口径：all=全部成分；exfin=剔除金融；预留行业/主题组合扩展")
     rpt_type: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, comment="报表类型")
     data_type: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, comment="数据类型")
     sec_type: Mapped[str] = mapped_column(
@@ -553,13 +562,13 @@ class FundCashflow(Base, BaseModel):
 
     # 联合唯一约束 + 列表页排序索引（同 FundBalance）
     __table_args__ = (
-        UniqueConstraint("symbol", "rpt_date", name="uk_bds_fund_cashflow"),
+        UniqueConstraint("symbol", "agg_scope", "rpt_date", name="uk_bds_fund_cashflow"),
         Index("k_bds_fund_cashflow_rpt", "rpt_date", "pub_date"),
         Index("k_bds_fund_cashflow_type_rpt", "rpt_type", "rpt_date", "pub_date"),
     )
 
     # 供 upsert 使用的唯一键
-    unique_keys = ["symbol", "rpt_date"]
+    unique_keys = ["symbol", "agg_scope", "rpt_date"]
 
     def __str__(self) -> str:
         return f"{self.symbol}-{self.rpt_date}"
@@ -574,6 +583,9 @@ class FinanceDeriv(Base, BaseModel):
     symbol: Mapped[str] = mapped_column(String(32), nullable=False, comment="股票代码")
     pub_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True, comment="发布日期")
     rpt_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True, comment="报告日期")
+    agg_scope: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="all", server_default="all",
+        comment="汇总口径：all=全部成分；exfin=剔除金融；预留行业/主题组合扩展")
     rpt_type: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, comment="报表类型")
     data_type: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, comment="数据类型")
     sec_type: Mapped[str] = mapped_column(String(16), nullable=False, default="stock", server_default="stock", comment="主体类型：stock=个股，index=指数")
@@ -599,20 +611,20 @@ class FinanceDeriv(Base, BaseModel):
     acct_rcv_turnover_days: Mapped[Optional[Decimal]] = mapped_column(Numeric(20, 4), nullable=True, comment="应收账款周转天数(含应收票据)")
     inv_turnover_days: Mapped[Optional[Decimal]] = mapped_column(Numeric(20, 4), nullable=True, comment="存货周转天数")
     # ---- 增长能力字段 ----
-    net_prof_pcom_yoy: Mapped[Optional[Decimal]] = mapped_column(Numeric(20, 4), nullable=True, comment="归属母公司股东的净利润同比增长率")
     ttl_inc_oper_yoy: Mapped[Optional[Decimal]] = mapped_column(Numeric(20, 4), nullable=True, comment="营业总收入同比增长率")
     net_prof_yoy: Mapped[Optional[Decimal]] = mapped_column(Numeric(20, 4), nullable=True, comment="净利润同比增长率")
+    net_prof_pcom_yoy: Mapped[Optional[Decimal]] = mapped_column(Numeric(20, 4), nullable=True, comment="归属母公司股东的净利润同比增长率")
     ttl_asset_yoy: Mapped[Optional[Decimal]] = mapped_column(Numeric(20, 4), nullable=True, comment="总资产同比增长率")
 
     # 联合唯一约束 + 列表页排序索引（同 FundBalance）
     __table_args__ = (
-        UniqueConstraint("symbol", "rpt_date", name="uk_bds_finance_deriv"),
+        UniqueConstraint("symbol", "agg_scope", "rpt_date", name="uk_bds_finance_deriv"),
         Index("k_bds_finance_deriv_rpt", "rpt_date", "pub_date"),
         Index("k_bds_finance_deriv_type_rpt", "rpt_type", "rpt_date", "pub_date"),
     )
 
     # 供 upsert 使用的唯一键
-    unique_keys = ["symbol", "rpt_date"]
+    unique_keys = ["symbol", "agg_scope", "rpt_date"]
 
     def __str__(self) -> str:
         return f"{self.symbol}-{self.rpt_date}"

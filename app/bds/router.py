@@ -1072,12 +1072,14 @@ def sync_fund_balance(
 
 
 def _query_fund_reports(model, db: Session, symbol, rpt_type, start_date, limit, offset,
-                        sec_type=None, end_date=None):
+                        sec_type=None, end_date=None, agg_scope=None):
     """通用财务报表查询（FundBalance/FundIncome/FundCashflow/FinanceDeriv 共用）。
 
     过滤规则：symbol 精确匹配、rpt_type 精确匹配、rpt_date 起止日（报告期间）；
     sec_type 可选精确匹配（stock=个股 / index=指数成分股聚合行），四端点均暴露
-    该参数（不传=不过滤；指数行由聚合同步写入）。
+    该参数（不传=不过滤；指数行由聚合同步写入）；
+    agg_scope 可选精确匹配（all=全部成分 / exfin=剔除金融，2026-12-01 增），
+    不传=不过滤。
     排序规则：rpt_date 降序，同 rpt_date 按 pub_date 降序。
 
     分页采用「先取 id 再回表」两步：
@@ -1114,8 +1116,10 @@ def _query_fund_reports(model, db: Session, symbol, rpt_type, start_date, limit,
         query = query.filter(model.rpt_date <= end_date)
     if sec_type:
         query = query.filter(model.sec_type == sec_type)
+    if agg_scope:
+        query = query.filter(model.agg_scope == agg_scope)
     # rpt_type 用 is not None 判（与过滤条件一致），避免将来出现 0 值时误判成「无筛选」
-    has_filter = bool(symbol or rpt_type is not None or start_date or end_date or sec_type)
+    has_filter = bool(symbol or rpt_type is not None or start_date or end_date or sec_type or agg_scope)
     total, total_estimated = resolve_total(db, query, model, has_filter)
 
     id_rows = (
@@ -1149,13 +1153,17 @@ def list_fund_balances(
         default=None,
         description="主体类型筛选: stock=个股 / index=指数成分股聚合；不传=不过滤",
     ),
+    agg_scope: Optional[str] = Query(
+        default=None,
+        description="汇总口径筛选: all=全部成分 / exfin=剔除金融；不传=不过滤",
+    ),
     limit: int = Query(default=10, ge=1),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ):
     """查询资产负债表数据，支持代码精确匹配、报表类型和报告期间筛选。"""
     return _query_fund_reports(FundBalance, db, symbol, rpt_type, start_date, limit, offset,
-                               sec_type=sec_type, end_date=end_date)
+                               sec_type=sec_type, end_date=end_date, agg_scope=agg_scope)
 
 
 @router.post("/sync/fund-income")
@@ -1187,13 +1195,17 @@ def list_fund_incomes(
         default=None,
         description="主体类型筛选: stock=个股 / index=指数成分股聚合；不传=不过滤",
     ),
+    agg_scope: Optional[str] = Query(
+        default=None,
+        description="汇总口径筛选: all=全部成分 / exfin=剔除金融；不传=不过滤",
+    ),
     limit: int = Query(default=10, ge=1),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ):
     """查询利润表数据，支持代码精确匹配、报表类型和报告期间筛选。"""
     return _query_fund_reports(FundIncome, db, symbol, rpt_type, start_date, limit, offset,
-                               sec_type=sec_type, end_date=end_date)
+                               sec_type=sec_type, end_date=end_date, agg_scope=agg_scope)
 
 
 @router.post("/sync/fund-cashflow")
@@ -1225,13 +1237,17 @@ def list_fund_cashflows(
         default=None,
         description="主体类型筛选: stock=个股 / index=指数成分股聚合；不传=不过滤",
     ),
+    agg_scope: Optional[str] = Query(
+        default=None,
+        description="汇总口径筛选: all=全部成分 / exfin=剔除金融；不传=不过滤",
+    ),
     limit: int = Query(default=10, ge=1),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ):
     """查询现金流量表数据，支持代码精确匹配、报表类型和报告期间筛选。"""
     return _query_fund_reports(FundCashflow, db, symbol, rpt_type, start_date, limit, offset,
-                               sec_type=sec_type, end_date=end_date)
+                               sec_type=sec_type, end_date=end_date, agg_scope=agg_scope)
 
 
 @router.post("/sync/finance-deriv")
@@ -1263,13 +1279,17 @@ def list_finance_derivs(
         default=None,
         description="主体类型筛选: stock=个股 / index=指数成分股聚合；不传=不过滤",
     ),
+    agg_scope: Optional[str] = Query(
+        default=None,
+        description="汇总口径筛选: all=全部成分 / exfin=剔除金融；不传=不过滤",
+    ),
     limit: int = Query(default=10, ge=1),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ):
     """查询财务指标数据，支持代码精确匹配、报表类型和报告期间筛选。"""
     return _query_fund_reports(FinanceDeriv, db, symbol, rpt_type, start_date, limit, offset,
-                               sec_type=sec_type, end_date=end_date)
+                               sec_type=sec_type, end_date=end_date, agg_scope=agg_scope)
 
 
 @router.post("/sync/daily-valuation")

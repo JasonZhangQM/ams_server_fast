@@ -15,7 +15,9 @@
 - 单季同比 = 本季单季 vs 去年同期单季（%），去年单季缺失或非正 → None
 
 数据源（bds 只读，🔒4.12 irs → bds 允许）：
-- bds_finance_deriv：17 指标直取（个股 gm 口径 / 指数整体法派生，比率均 ×100 存百分比）
+- bds_finance_deriv：17 指标直取（个股 gm 口径 / 指数整体法派生；单位口径：
+  roe/roa/毛利率/净利率/周转率/同比/资产负债率存百分比，流动/速动/产权比率存倍数，
+  2026-12-01 起指数行与个股行口径统一——原指数行这三列误 ×100）
 - bds_fund_balance / income / cashflow：绝对值（净利润/营收/经营现金流）与派生所需科目
 - bds_symbol_info：name 与 subject_type 判定（industry='A股指数'）
 
@@ -40,7 +42,8 @@ ANNUAL_MD = "12-31"
 # 标准报告期月日集合（freq=latest 展示窗口；快报 rpt_type=99 的非季末月末日天然被过滤）
 STANDARD_MD = {"03-31", "06-30", "09-30", "12-31"}
 
-# deriv 直取列（比率 ×100 存百分比 / 周转天数存天，单位口径统一）
+# deriv 直取列（单位口径见模块头注释：百分比类 / 倍数类混存，与 gm 个股口径一致；
+# 周转天数存天。⚠️ 前端展示单位在 FinanceTab.snapshotRatios 逐项标注，两处需对应）
 DERIV_RATIO_COLS = [
     "roe", "roe_avg", "roic", "roa", "sale_gpm", "sale_npm",
     "ast_liab_rate", "curr_rate", "quick_rate", "liab_eqy_rate",
@@ -101,25 +104,31 @@ def _subject_type(db: Session, symbol: str, info_row) -> Optional[str]:
     return None
 
 
-def _load_deriv_rows(db: Session, symbol: str) -> list:
-    """deriv 全部行（不过滤 sec_type：一个 symbol 只有一种主体），rpt_date 升序。"""
+def _load_deriv_rows(db: Session, symbol: str, scope: str = "all") -> list:
+    """deriv 全部行（不过滤 sec_type：一个 symbol 只有一种主体），rpt_date 升序。
+
+    :param scope: 汇总口径 agg_scope（all=全部成分 / exfin=剔除金融，仅指数标的有第二套行）
+    """
     cols = ", ".join(["rpt_date", "pub_date"] + DERIV_RATIO_COLS)
     rows = db.execute(text(
-        f"SELECT {cols} FROM bds_finance_deriv WHERE symbol = :s ORDER BY rpt_date ASC"),
-        {"s": symbol}).all()
+        f"SELECT {cols} FROM bds_finance_deriv WHERE symbol = :s "
+        "AND agg_scope = :scope ORDER BY rpt_date ASC"),
+        {"s": symbol, "scope": scope}).all()
     names = ["rpt_date", "pub_date"] + DERIV_RATIO_COLS
     return [dict(zip(names, r)) for r in rows]
 
 
-def _load_three_table(db: Session, symbol: str) -> dict:
+def _load_three_table(db: Session, symbol: str, scope: str = "all") -> dict:
     """三表按 (rpt_date → 科目 dict) 载入，只取派生所需列。
 
+    :param scope: 汇总口径 agg_scope（all / exfin），与 deriv 同口径取行
     :return: {表名: {rpt_date: {科目: float|None}}}
     """
     out = {}
     for table, cols in _THREE_TABLES.items():
-        sql = f"SELECT rpt_date, {', '.join(cols)} FROM {table} WHERE symbol = :s"
-        rows = db.execute(text(sql), {"s": symbol}).all()
+        sql = (f"SELECT rpt_date, {', '.join(cols)} FROM {table} "
+               "WHERE symbol = :s AND agg_scope = :scope")
+        rows = db.execute(text(sql), {"s": symbol, "scope": scope}).all()
         out[table] = {r[0]: dict(zip(cols, r[1:])) for r in rows if r[0] is not None}
     return out
 
@@ -209,12 +218,14 @@ def _quarterly_enrich(std_rows: list, inc_map: dict, cf_map: dict) -> dict:
 
 
 def build(symbol: str, years: int = 5, freq: str = "annual",
-          db: Optional[Session] = None) -> dict:
+          exclude_fin: bool = False, db: Optional[Session] = None) -> dict:
     """一次返回财务分析 Tab 全部数据。`symbol` 是业务主键（id 会漂移，禁用 id 关联）。
 
     freq=annual：近 N 年年报（默认 5 年，2026-11-17 用户拍板，与路由 Query(5)、
     前端 years 初值三处同步）；freq=latest：近 10 年标准报告期（含单季差分，
     years 被忽略，窗口固定 10 年，2026-11-26 由 12 期改为 10 年）。
+    exclude_fin：剔除金融股口径（agg_scope='exfin'，2026-12-01 增）——仅指数标的
+    生效（个股行只有 all 一套，传了也按 all 查），下游单季差分/TTM/扣非同比零改动。
     """
     own = db is None
     session = SessionLocal() if own else db
@@ -224,9 +235,11 @@ def build(symbol: str, years: int = 5, freq: str = "annual",
         info_row = session.query(SymbolInfo.name, SymbolInfo.industry).filter(
             SymbolInfo.symbol == symbol).first()
         subject_type = _subject_type(session, symbol, info_row)
+        # 剔除金融仅对指数标的有第二套聚合行（个股行恒 agg_scope='all'）
+        scope = "exfin" if (exclude_fin and subject_type == "index") else "all"
 
-        deriv_rows = _load_deriv_rows(session, symbol)
-        three = _load_three_table(session, symbol)
+        deriv_rows = _load_deriv_rows(session, symbol, scope)
+        three = _load_three_table(session, symbol, scope)
         bal_map = three["bds_fund_balance"]
         inc_map = three["bds_fund_income"]
         cf_map = three["bds_fund_cashflow"]
@@ -250,6 +263,15 @@ def build(symbol: str, years: int = 5, freq: str = "annual",
             npcom = inc.get("net_prof_pcom")
             item["net_cash_ratio"] = _r2(_div(cf.get("net_cf_oper"), npcom))
             item["cut_ratio"] = _f(_pct100(inc.get("net_prof_pcom_cut"), npcom))
+            # 扣非累计同比（2026-12-01 增，东财卡「扣非归母」同比线）：deriv 表无现成列
+            # （只有归母/营收/净利润/总资产同比），按日历推算去年同期扣非累计现算，
+            # 口径与 _quarterly_enrich 一致：去年同期缺失或非正 → None（负基数无意义）
+            prev_cut = inc_map.get(_prev_year_same(rpt), {}).get("net_prof_pcom_cut")
+            cut = inc.get("net_prof_pcom_cut")
+            item["net_prof_pcom_cut_yoy"] = (
+                None if prev_cut is None or prev_cut <= 0 or cut is None
+                else _f((cut - prev_cut) / prev_cut * 100)
+            )
             item["net_prof"] = _r2(npcom)
             item["net_prof_cut"] = _r2(inc.get("net_prof_pcom_cut"))
             item["revenue"] = _r2(inc.get("ttl_inc_oper"))
@@ -298,6 +320,13 @@ def build(symbol: str, years: int = 5, freq: str = "annual",
             npcom = inc.get("net_prof_pcom")
             latest["net_cash_ratio"] = _r2(_div(cf.get("net_cf_oper"), npcom))
             latest["cut_ratio"] = _f(_pct100(inc.get("net_prof_pcom_cut"), npcom))
+            # 扣非累计同比（与 make_item 同式现算；类型上 UmFinanceLatest 继承序列行已承诺该键）
+            prev_cut = inc_prev.get("net_prof_pcom_cut")
+            cut_l = inc.get("net_prof_pcom_cut")
+            latest["net_prof_pcom_cut_yoy"] = (
+                None if prev_cut is None or prev_cut <= 0 or cut_l is None
+                else _f((cut_l - prev_cut) / prev_cut * 100)
+            )
             latest["net_prof"] = _r2(npcom)
             latest["net_prof_cut"] = _r2(inc.get("net_prof_pcom_cut"))
             latest["revenue"] = _r2(inc.get("ttl_inc_oper"))
@@ -329,14 +358,19 @@ def build(symbol: str, years: int = 5, freq: str = "annual",
             "empty_reason": "无财务数据落表（外盘 / 商品类标的）" if empty else None,
         }
         if subject_type == "index":
-            snap, agg, pct = _index_coverage_real(session, symbol)
+            snap, agg, pct = _index_coverage_real(session, symbol, scope)
             coverage["snap_cons_cnt"] = snap
+            # 剔除金融口径下 agg_cons_cnt 即剔除后的实际参与成员数（前端展示「剔除后/快照」）
             coverage["agg_cons_cnt"] = agg
             coverage["coverage_pct"] = pct
 
         message = None
         if empty:
-            message = "该标的暂无财务数据落表（外盘 / 商品类标的），本 Tab 无财务分析可展示。"
+            message = (
+                "该指数剔除金融股后无成分 / 无财务数据，请切回「含金融」口径。"
+                if scope == "exfin"
+                else "该标的暂无财务数据落表（外盘 / 商品类标的），本 Tab 无财务分析可展示。"
+            )
         elif subject_type == "index" and coverage.get("coverage_pct") is not None \
                 and coverage["coverage_pct"] < 85:
             message = (f"指数成分覆盖不足（聚合 {coverage.get('agg_cons_cnt')}/快照 "
@@ -350,6 +384,8 @@ def build(symbol: str, years: int = 5, freq: str = "annual",
             "subject_type": subject_type,
             "years": years,
             "freq": freq,
+            # 汇总口径回显（exfin=剔除金融；个股/未请求剔除时为 all）
+            "agg_scope": scope,
             "coverage": coverage,
             "series": series,
             "latest": latest,
@@ -381,15 +417,27 @@ def _prev_year_same(rpt: date) -> date:
         return date(rpt.year - 1, rpt.month, 28)
 
 
-def _index_coverage_real(db: Session, symbol: str) -> tuple:
-    """指数覆盖率：三表聚合行 MAX(snap_cons_cnt/agg_cons_cnt) → (snap, agg, pct)。"""
+def _index_coverage_real(db: Session, symbol: str, scope: str = "all") -> tuple:
+    """指数覆盖率 → (snap, agg, pct)。
+
+    - 分母 snap：恒取 **all 口径** MAX(snap_cons_cnt)（快照总数语义，exfin 的
+      「剔除后成员数」放分子对照才有信息量）
+    - 分子 agg：当前 scope **最新报告期**的 agg_cons_cnt（2026-12-01 由跨全历史
+      MAX 改为最新期——exfin 的剔除数随金融股权重变化，历史最大值会误导）
+    """
     snap = agg = None
     for table in _THREE_TABLES:
-        s, a = db.execute(text(
-            f"SELECT MAX(snap_cons_cnt), MAX(agg_cons_cnt) FROM {table} "
-            "WHERE symbol = :s AND sec_type = 'index'"), {"s": symbol}).first()
+        s = db.execute(text(
+            f"SELECT MAX(snap_cons_cnt) FROM {table} "
+            "WHERE symbol = :s AND sec_type = 'index' AND agg_scope = 'all'"),
+            {"s": symbol}).scalar()
         if s is not None and (snap is None or s > snap):
             snap = int(s)
+        a = db.execute(text(
+            f"SELECT agg_cons_cnt FROM {table} "
+            "WHERE symbol = :s AND sec_type = 'index' AND agg_scope = :scope "
+            "AND agg_cons_cnt IS NOT NULL ORDER BY rpt_date DESC LIMIT 1"),
+            {"s": symbol, "scope": scope}).scalar()
         if a is not None and (agg is None or a > agg):
             agg = int(a)
     pct = _div(agg, snap)
