@@ -358,11 +358,13 @@ def build(symbol: str, years: int = 5, freq: str = "annual",
             "empty_reason": "无财务数据落表（外盘 / 商品类标的）" if empty else None,
         }
         if subject_type == "index":
-            snap, agg, pct = _index_coverage_real(session, symbol, scope)
+            snap, agg, pct, all_snap = _index_coverage_real(session, symbol, scope)
             coverage["snap_cons_cnt"] = snap
-            # 剔除金融口径下 agg_cons_cnt 即剔除后的实际参与成员数（前端展示「剔除后/快照」）
+            # 覆盖率分子分母同口径（exfin 时快照数即剔除后成员数）；all_snap 全口径
+            # 快照总数仅作对照展示，不参与「覆盖不足」判定
             coverage["agg_cons_cnt"] = agg
             coverage["coverage_pct"] = pct
+            coverage["all_snap_cons_cnt"] = all_snap
 
         message = None
         if empty:
@@ -418,30 +420,34 @@ def _prev_year_same(rpt: date) -> date:
 
 
 def _index_coverage_real(db: Session, symbol: str, scope: str = "all") -> tuple:
-    """指数覆盖率 → (snap, agg, pct)。
+    """指数覆盖率 → (snap, agg, pct, all_snap)。
 
-    - 分母 snap：恒取 **all 口径** MAX(snap_cons_cnt)（快照总数语义，exfin 的
-      「剔除后成员数」放分子对照才有信息量）
-    - 分子 agg：当前 scope **最新报告期**的 agg_cons_cnt（2026-12-01 由跨全历史
-      MAX 改为最新期——exfin 的剔除数随金融股权重变化，历史最大值会误导）
+    分子分母必须**同口径**（2026-12-02 用户纠偏）：exfin 的快照数是剔除金融后
+    的成分数（如沪深300 剔金融 249 只），拿全口径 300 当分母会把「口径设计」
+    误判成「覆盖不足」——真覆盖不足是剔除后仍有成分缺财报（agg < snap）。
+    all_snap（全口径快照总数）仅供前端对照展示「剔除自 N 只」，不参与判定。
     """
-    snap = agg = None
+    snap = agg = all_snap = None
     for table in _THREE_TABLES:
-        s = db.execute(text(
+        row = db.execute(text(
+            f"SELECT snap_cons_cnt, agg_cons_cnt FROM {table} "
+            "WHERE symbol = :s AND sec_type = 'index' AND agg_scope = :scope "
+            "AND snap_cons_cnt IS NOT NULL ORDER BY rpt_date DESC LIMIT 1"),
+            {"s": symbol, "scope": scope}).first()
+        if row:
+            s, a = row
+            if s is not None and (snap is None or s > snap):
+                snap = int(s)
+            if a is not None and (agg is None or a > agg):
+                agg = int(a)
+        s2 = db.execute(text(
             f"SELECT MAX(snap_cons_cnt) FROM {table} "
             "WHERE symbol = :s AND sec_type = 'index' AND agg_scope = 'all'"),
             {"s": symbol}).scalar()
-        if s is not None and (snap is None or s > snap):
-            snap = int(s)
-        a = db.execute(text(
-            f"SELECT agg_cons_cnt FROM {table} "
-            "WHERE symbol = :s AND sec_type = 'index' AND agg_scope = :scope "
-            "AND agg_cons_cnt IS NOT NULL ORDER BY rpt_date DESC LIMIT 1"),
-            {"s": symbol, "scope": scope}).scalar()
-        if a is not None and (agg is None or a > agg):
-            agg = int(a)
+        if s2 is not None and (all_snap is None or s2 > all_snap):
+            all_snap = int(s2)
     pct = _div(agg, snap)
-    return snap, agg, None if pct is None else round(pct * 100, 1)
+    return snap, agg, (None if pct is None else round(pct * 100, 1)), all_snap
 
 
 # =========================================================================
