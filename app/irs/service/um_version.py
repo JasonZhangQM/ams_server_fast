@@ -21,6 +21,18 @@ from server_fast.app.irs.models import UnderlyingMonitor, UnderlyingVersion
 PP_FIELDS = ("pp_el", "pp_l", "pp_m", "pp_h", "pp_eh")
 PP_LABELS = {"pp_el": "极低", "pp_l": "低", "pp_m": "中", "pp_h": "高", "pp_eh": "极高"}
 
+# 备注（调整理由）：档位是风险预算的锚，改了不写理由 = 半年后无法判断
+# 这是「研究结论变了」还是「手滑」。2026-11-02 黄金极低档 3500→2600（-26%）
+# 那条 note 至今为 None，就是这条校验要堵的口子。
+NOTE_MIN_LEN = 4    # 「改」「1」「待定」不算理由
+NOTE_MAX_LEN = 64   # 与 irs_um_version.note varchar(64) 对齐
+
+# 备注口径（2026-12-04 用户裁定）：只要求写"档位调整依据"，最省事的写法就是
+# **研究报告文件名**（如 `中证500深度研究_2026-11-28`），不要求写主锚/窗口/映射。
+# 曾试过三段式「报告名｜主锚+窗口｜分位→档位」软提示，实测太复杂、不落地，已撤。
+# 同源判定改由研究报告侧完成：note 里的文件名与本标的上版报告一致 ⇒ `⚠同源`
+# （见模板 §6.2），系统这里只保证"非空、能看出一句话依据"。
+
 # zone 档位带：label 跟着 value 一起排序，防手填乱序导致带名错位
 ZONE_ORDER = (("pp_el", "极低"), ("pp_l", "低"), ("pp_m", "中"),
               ("pp_h", "高"), ("pp_eh", "极高"))
@@ -170,12 +182,39 @@ def _check_percentile_warnings(symbol: str, pp: dict) -> list[dict]:
     return out
 
 
+def clean_note(note: Optional[str], must: bool) -> Optional[str]:
+    """备注清洗 + 「改档位必留理由」校验。
+
+    `must=True` 只在**档位确实会变**时成立（新建版本 或 五档有变动）。
+    重复提交同一版五档（action 会退化为 unchanged）不拦——否则连点两次保存就报错，
+    那是把校验做成了噪音。
+
+    抛 ValueError（router 映射 400），不做「自动填默认理由」：编出来的理由比空更坏。
+    """
+    s = (note or "").strip()
+    if must:
+        if not s:
+            raise ValueError(
+                "改档位必须填写调整理由（备注）：一句话说明依据，"
+                "如研究报告文件名、分位变化或触发事件")
+        if len(s) < NOTE_MIN_LEN:
+            raise ValueError(
+                f"调整理由太短（{len(s)} 字，至少 {NOTE_MIN_LEN} 字）："
+                "日后要能靠这句话判断当时为什么改，不是为什么「动了一下」")
+    if len(s) > NOTE_MAX_LEN:
+        raise ValueError(f"调整理由 {len(s)} 字，超过上限 {NOTE_MAX_LEN} 字，请精简到一句话")
+    return s or None
+
+
 def save_version(db: Session, symbol: str, effective_date: date,
                  pp: dict, note: Optional[str] = None) -> dict:
     """按 (symbol, effective_date) upsert 一版，并回写主表。
 
     返回 {action: created|updated|unchanged, warnings: [...], ...}——前端据此提示"将新建 X 日"
     还是"将覆盖 X 日"，并在有分位校验告警时渲染红标。
+
+    **note 规则**：新建版本或五档确有变动时必填（strip 后 ≥4 字、≤64 字）；
+    五档全同（将返回 unchanged）时允许为空。
     """
     if db.query(UnderlyingMonitor.symbol).filter(UnderlyingMonitor.symbol == symbol).first() is None:
         raise ValueError(f"标的 {symbol} 不在标的监测里，请先新增标的")
@@ -199,6 +238,9 @@ def save_version(db: Session, symbol: str, effective_date: date,
             changed.append({"field": f, "label": PP_LABELS[f],
                             "old": str(old) if old is not None else None,
                             "new": str(new) if new is not None else None})
+    # 档位变更必须留理由：新建版本 or 五档确有变动。全同则放行（action 退化为 unchanged），
+    # 避免「连点两次保存」被自己的校验拦住。
+    note = clean_note(note, must=(action == "created") or bool(changed))
     if note is not None:
         row.note = note
     if action == "updated" and not changed and note is None:

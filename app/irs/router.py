@@ -995,9 +995,13 @@ def update_underlying_monitor(
         ver_result = None
         if any(v is not None for v in pp.values()):
             ver_result = service.um_version.save_version(
-                db, um.symbol, payload.effective_date or date.today(), pp, None)
+                db, um.symbol, payload.effective_date or date.today(), pp, payload.note)
         db.commit()
         return {"status": "success", "message": "修改成功", "version": ver_result}
+    except ValueError as e:
+        # 档位备注校验等业务规则失败 → 400；不落到下面的 500 兜底
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"修改失败：{str(e)}")

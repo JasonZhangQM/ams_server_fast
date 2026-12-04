@@ -141,6 +141,9 @@ class UnderlyingMonitorUpdate(BaseModel):
     pp_eh: Optional[Decimal] = None            # 极高
     theme: Optional[str] = None                # 主题
     effective_date: Optional[date] = None      # 档位版本生效日（空=今天）
+    # 档位调整理由：带 pp_* 且五档有变动时**必填**（同 save_version 的 clean_note 规则）。
+    # 漏掉这个字段会让本端点的档位写入全部撞 400——它此前硬编码传 None。
+    note: Optional[str] = Field(None, max_length=64)
     # 行情字段（可选，None 表示不修改）
     py_close: Optional[Decimal] = None         # 上年末
     y_high: Optional[Decimal] = None           # 年高
@@ -194,7 +197,9 @@ class UnderlyingVersionSave(BaseModel):
     pp_m: Decimal
     pp_h: Decimal
     pp_eh: Decimal
-    note: Optional[str] = None
+    # 调整理由：新建版本或五档有变动时**必填**（后端 clean_note 校验，≥4 字）；
+    # 五档全同（返回 unchanged）时可空。上限对齐 DB varchar(64)。
+    note: Optional[str] = Field(None, max_length=64)
 
 
 # =========================================================================
